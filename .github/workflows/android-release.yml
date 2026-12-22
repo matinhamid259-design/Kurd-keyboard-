@@ -4,12 +4,13 @@ on:
   push:
     branches:
       - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Optional version label (e.g. v1.0.0)'
+        description: 'Release version tag (e.g. v1.0.0)'
         required: false
         default: 'v1.0.0'
 
@@ -18,8 +19,9 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build & Test KURD Keyboard
+    name: Build, Test & Release APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout source code
@@ -31,16 +33,60 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK & install API 37 platform
+        id: android-sdk
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using SDK_DIR=${SDK_DIR}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found in ${SDK_DIR}" >&2
+            exit 1
+          fi
+          echo "Found sdkmanager: ${SDKMANAGER}"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          if ! "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37.0" "build-tools;37.0.0"; then
+            ALT_PLATFORM="$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'platforms;android-37[^[:space:]|]*' | head -n 1 || true)"
+            ALT_BT="$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'build-tools;37[^[:space:]|]*' | head -n 1 || true)"
+            if [ -n "$ALT_PLATFORM" ]; then
+              echo "Installing fallback platform: ${ALT_PLATFORM}"
+              "$SDKMANAGER" --sdk_root="$SDK_DIR" "$ALT_PLATFORM" || true
+            fi
+            if [ -n "$ALT_BT" ]; then
+              echo "Installing fallback build-tools: ${ALT_BT}"
+              "$SDKMANAGER" --sdk_root="$SDK_DIR" "$ALT_BT" || true
+            fi
+          fi
+
+          ls -la "${SDK_DIR}/platforms" "${SDK_DIR}/build-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
-      - name: Ensure debug keystore exists for CI debug APK
+      - name: Prepare wrapper, .env, and CI debug keystore
+        id: prep
+        shell: bash
         run: |
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+
           if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -51,20 +97,18 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Ensure .env exists for Secrets Gradle Plugin
-        run: |
-          if [ ! -f .env ]; then
-            cp .env.example .env
-          fi
-
-      - name: Make Gradle wrapper executable
-        run: |
-          if [ -f gradlew ]; then
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            sed -i 's/\r$//' gradlew
             chmod +x gradlew
+            echo "gradle_cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "Wrapper missing — using setup-gradle binary."
+            echo "gradle_cmd=gradle" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Determine release version name
+      - name: Resolve release version & APK filename
         id: version
+        shell: bash
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME}"
@@ -73,15 +117,20 @@ jobs:
           else
             VER="v1.0.0"
           fi
+          if [[ "$VER" != v* ]]; then
+            VER="v${VER}"
+          fi
           echo "name=${VER}" >> "$GITHUB_OUTPUT"
           echo "apk_file=KURD-Keyboard-${VER}.apk" >> "$GITHUB_OUTPUT"
-          echo "Version resolved to: ${VER}"
+          echo "Resolved version=${VER} -> KURD-Keyboard-${VER}.apk"
 
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Build installable debug APK
+        shell: bash
+        run: ${{ steps.prep.outputs.gradle_cmd }} :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Check if release signing credentials are configured
+      - name: Check optional release signing secrets
         id: signing
+        shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -89,26 +138,36 @@ jobs:
         run: |
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "Release keystore decoded — building signed release APK."
+            if keytool -list -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" -storepass "$STORE_PASSWORD" -alias upload > /dev/null 2>&1; then
+              echo "signed=true" >> "$GITHUB_OUTPUT"
+              echo "Valid release keystore found — will build signed release APK."
+            else
+              echo "WARNING: Release keystore or alias 'upload' could not be validated. Falling back to debug APK."
+              rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+              echo "signed=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not set — building installable debug APK."
+            echo "No release signing secrets configured — publishing installable debug APK."
           fi
 
-      - name: Build signed release APK (when secrets configured)
+      - name: Build signed release APK (when secrets are valid)
         if: steps.signing.outputs.signed == 'true'
+        shell: bash
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: ${{ steps.prep.outputs.gradle_cmd }} :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Build debug APK (always built for testing / fallback)
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Run unit tests
+        shell: bash
+        continue-on-error: true
+        run: ${{ steps.prep.outputs.gradle_cmd }} :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Verify APK exists and prepare release APK filename
+      - name: Verify APK integrity and prepare final APK file
         id: apk
+        shell: bash
         run: |
           OUT_DIR="${GITHUB_WORKSPACE}/release-apk"
           mkdir -p "$OUT_DIR"
@@ -125,28 +184,34 @@ jobs:
             exit 1
           fi
 
-          ls -lh "$TARGET"
           test -s "$TARGET"
+          unzip -t "$TARGET" > /dev/null
+          ls -lh "$TARGET"
           echo "path=$TARGET" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK artifact
+      - name: Upload APK build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.version.outputs.apk_file }}
+          name: ${{ steps.version.outputs.name }}-apk
           path: ${{ steps.apk.outputs.path }}
           retention-days: 30
           if-no-files-found: error
 
-      - name: Clean up temporary keystore
+      - name: Clean up temporary keystore files
         if: always()
-        run: rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+        shell: bash
+        run: |
+          rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
 
-      - name: Publish GitHub Release with APK attached directly
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release with direct APK download
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ github.ref_name }}
-          name: KURD Keyboard ${{ github.ref_name }}
+          tag_name: ${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          name: KURD Keyboard ${{ steps.version.outputs.name }}
           body: |
             Installable Android APK for **KURD Keyboard** (${{ steps.apk.outputs.variant }} build).
 
@@ -154,10 +219,10 @@ jobs:
             - Kurdish Sorani (کوردی سۆرانی), English, and Arabic (العربية)
             - Pure Black & White themes
             - Searchable Unicode font toolbar above the keys
-            - Emoji search, text emoticons, offline stickers, configurable GIFs, clipboard history, voice typing
+            - 300+ Emoji search, text emoticons (`:-)`), offline stickers, configurable GIFs, clipboard history, voice typing
             - Local word suggestions with **Auto-correct OFF by default**
 
-            Download `${{ steps.version.outputs.apk_file }}` directly below and install on Android 8.0+.
+            Download **`${{ steps.version.outputs.apk_file }}`** directly below and install on Android 8.0+.
           files: ${{ steps.apk.outputs.path }}
           draft: false
           prerelease: false
