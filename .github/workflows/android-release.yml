@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Release version tag (e.g. v1.0.0)'
+        description: 'Release version tag (e.g. v1.0.1)'
         required: false
-        default: 'v1.0.0'
+        default: 'v1.0.1'
 
 permissions:
   contents: write
@@ -115,7 +115,7 @@ jobs:
           elif [[ -n "${{ github.event.inputs.version_tag }}" ]]; then
             VER="${{ github.event.inputs.version_tag }}"
           else
-            VER="v1.0.0"
+            VER="v1.0.1"
           fi
           if [[ "$VER" != v* ]]; then
             VER="v${VER}"
@@ -220,6 +220,7 @@ jobs:
             - Pure Black & White themes
             - Searchable Unicode font toolbar above the keys
             - 300+ Emoji search, text emoticons (`:-)`), offline stickers, configurable GIFs, clipboard history, voice typing
+            - Faster, softer multi-touch typing with zero dead gaps between keys and roll-over support
             - Local word suggestions with **Auto-correct OFF by default**
 
             Download **`${{ steps.version.outputs.apk_file }}`** directly below and install on Android 8.0+.

@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.net.Uri
@@ -26,6 +28,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -69,6 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,6 +89,14 @@ import kotlinx.coroutines.withContext
  *   local Clipboard history (password-aware), and SpeechRecognizer Voice Typing.
  */
 class KurdKeyboardService : InputMethodService() {
+
+    private class KeyCell(
+        var spec: KeySpec,
+        val view: TextView,
+        val baseDrawable: Drawable,
+        val pressedDrawable: Drawable,
+        val activeShiftDrawable: Drawable? = null
+    )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var preferences: KeyboardPreferences
@@ -120,16 +132,35 @@ class KurdKeyboardService : InputMethodService() {
 
     // UI references
     private lateinit var rootContainer: LinearLayout
+    private var keysContainer: LinearLayout? = null
+    private var activeKeyRows: List<List<KeyCell>> = emptyList()
+    private var activeRowViews: List<LinearLayout> = emptyList()
+    private var activePalette: ImePalette = ImePalette.BLACK
     private var suggestionChipsRow: LinearLayout? = null
-    private var keyPreviewPopup: PopupWindow? = null
     private var suggestionJob: Job? = null
+
+    // Reused key preview popup (avoids WindowManager churn on every tap)
+    private var keyPreviewPopup: PopupWindow? = null
+    private var keyPreviewText: TextView? = null
+    private var keyPreviewBgColor: Int = 0
+    private val anchorLocation = IntArray(2)
+
+    // Cached feedback services for zero-latency soft taps
+    private var audioManager: AudioManager? = null
+    private var vibrator: Vibrator? = null
+    private var softVibrationEffect: VibrationEffect? = null
+
+    // Multi-touch pointer tracking for zero dropped taps & smooth roll-over typing
+    private val activePointers = mutableMapOf<Int, KeyCell>()
+    private val committedPointers = mutableSetOf<Int>()
+    private var backspacePointerId: Int? = null
 
     // Repeat handler for Backspace
     private val repeatHandler = Handler(Looper.getMainLooper())
     private val backspaceRepeat = object : Runnable {
         override fun run() {
             performBackspace()
-            repeatHandler.postDelayed(this, 65L)
+            repeatHandler.postDelayed(this, 52L)
         }
     }
 
@@ -145,6 +176,19 @@ class KurdKeyboardService : InputMethodService() {
         suggestionEngine = SuggestionEngine(database.wordUsageDao())
         settings = preferences.settings.value
         voiceLanguage = settings.activeLanguage
+
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        vibrator = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        } catch (_: Exception) {
+            null
+        }
+        softVibrationEffect = createSoftVibrationEffect(vibrator)
 
         try {
             clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -188,6 +232,8 @@ class KurdKeyboardService : InputMethodService() {
         clipboardManager?.removePrimaryClipChangedListener(clipListener)
         repeatHandler.removeCallbacksAndMessages(null)
         dismissKeyPreview()
+        keyPreviewPopup = null
+        keyPreviewText = null
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -261,8 +307,48 @@ class KurdKeyboardService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         stopListening()
         dismissKeyPreview()
+        clearActivePointers()
         repeatHandler.removeCallbacksAndMessages(null)
         super.onFinishInputView(finishingInput)
+    }
+
+    private fun createSoftVibrationEffect(vib: Vibrator?): VibrationEffect? {
+        if (vib == null || !vib.hasVibrator()) return null
+        return try {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                    val amp = if (vib.hasAmplitudeControl()) 100 else VibrationEffect.DEFAULT_AMPLITUDE
+                    VibrationEffect.createOneShot(10L, amp)
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun clearActivePointers() {
+        activePointers.values.forEach { cell ->
+            restoreKeyDrawable(cell)
+        }
+        activePointers.clear()
+        committedPointers.clear()
+        backspacePointerId = null
+        repeatHandler.removeCallbacks(backspaceRepeat)
+    }
+
+    private fun restoreKeyDrawable(cell: KeyCell) {
+        cell.view.background = if (cell.spec.action is KeyAction.Shift && shifted && cell.activeShiftDrawable != null) {
+            cell.activeShiftDrawable
+        } else {
+            cell.baseDrawable
+        }
+        if (cell.spec.action is KeyAction.Shift) {
+            cell.view.setTextColor(if (shifted) activePalette.pillActiveText else activePalette.textPrimary)
+        }
     }
 
     private fun detectPasswordField(info: EditorInfo?): Boolean {
@@ -300,10 +386,16 @@ class KurdKeyboardService : InputMethodService() {
     }
 
     private fun rebuildKeyboardUi() {
+        clearActivePointers()
+        dismissKeyPreview()
         val palette = ImePalette.forTheme(settings.theme)
+        activePalette = palette
         rootContainer.setBackgroundColor(palette.background)
         rootContainer.removeAllViews()
         suggestionChipsRow = null
+        keysContainer = null
+        activeKeyRows = emptyList()
+        activeRowViews = emptyList()
 
         // 1. Suggestion strip (never auto-corrects; off if user disables or inside password field)
         if (settings.showSuggestions && !isPasswordField && panel == KeyboardPanel.KEYS && searchTarget == SearchTarget.NONE) {
@@ -844,25 +936,31 @@ class KurdKeyboardService : InputMethodService() {
         return wrapper
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildKeysContainer(
         rows: List<List<KeySpec>>,
         palette: ImePalette,
         compact: Boolean
     ): LinearLayout {
         val heightFactor = settings.keyboardHeightPercent / 100f
-        val baseRowHeight = if (compact) 36 else 44
-        val rowHeightDp = (baseRowHeight * heightFactor).toInt().coerceIn(32, 62)
+        val baseRowHeight = if (compact) 38 else 48
+        val rowHeightDp = (baseRowHeight * heightFactor).toInt().coerceIn(34, 66)
         val textScale = settings.keySizePercent / 100f
+        val hInset = dp(2)
+        val vInset = dp(2)
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.background)
-            setPadding(dp(3), dp(3), dp(3), dp(5))
+            setPadding(dp(2), dp(2), dp(2), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+
+        val builtRows = ArrayList<List<KeyCell>>(rows.size)
+        val builtRowViews = ArrayList<LinearLayout>(rows.size)
 
         rows.forEach { rowSpecs ->
             val rowLayout = LinearLayout(this).apply {
@@ -870,91 +968,264 @@ class KurdKeyboardService : InputMethodService() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     dp(rowHeightDp)
-                ).apply {
-                    bottomMargin = dp(4)
-                }
+                )
             }
-
+            val rowCells = ArrayList<KeyCell>(rowSpecs.size)
             rowSpecs.forEach { spec ->
-                rowLayout.addView(buildKeyView(spec, palette, textScale))
+                val cell = buildKeyView(spec, palette, textScale, hInset, vInset)
+                rowCells.add(cell)
+                rowLayout.addView(cell.view)
             }
+            builtRows.add(rowCells)
+            builtRowViews.add(rowLayout)
             container.addView(rowLayout)
+        }
+
+        activeKeyRows = builtRows
+        activeRowViews = builtRowViews
+        keysContainer = container
+
+        // Single multi-touch listener on the full container eliminates dead gaps between keys
+        // and supports fast two-thumb roll-over typing with zero dropped taps.
+        container.setOnTouchListener { _, event ->
+            handleKeysContainerTouch(event, palette)
         }
         return container
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun buildKeyView(spec: KeySpec, palette: ImePalette, textScale: Float): View {
+    private fun buildKeyView(
+        spec: KeySpec,
+        palette: ImePalette,
+        textScale: Float,
+        hInset: Int,
+        vInset: Int
+    ): KeyCell {
         val label = if (spec.action is KeyAction.Enter) enterActionLabel() else spec.label
         val baseBg = if (spec.isSpecial) palette.specialKeyBackground else palette.keyBackground
         val pressedBg = if (spec.isSpecial) palette.specialKeyPressed else palette.keyPressed
 
+        // InsetDrawable gives crisp visual separation while keeping 100% of pixels clickable!
+        val baseDrawable = InsetDrawable(roundedBg(baseBg, palette.border, 7f), hInset, vInset, hInset, vInset)
+        val pressedDrawable = InsetDrawable(roundedBg(pressedBg, palette.textSecondary, 7f), hInset, vInset, hInset, vInset)
+        val activeShiftDrawable = if (spec.action is KeyAction.Shift) {
+            InsetDrawable(roundedBg(palette.pillActiveBg, palette.pillActiveBg, 7f), hInset, vInset, hInset, vInset)
+        } else {
+            null
+        }
+
         val keyView = TextView(this).apply {
             text = label
-            contentDescription = when (spec.action) {
-                is KeyAction.Shift -> getString(R.string.cd_shift)
-                is KeyAction.Backspace -> getString(R.string.cd_backspace)
-                is KeyAction.Enter -> getString(R.string.cd_enter)
-                is KeyAction.Space -> getString(R.string.cd_space)
-                is KeyAction.SwitchLanguage -> getString(R.string.cd_language_switch)
-                else -> label
-            }
-            setTextColor(palette.textPrimary)
+            contentDescription = keyContentDescription(spec.action, label)
+            setTextColor(if (spec.action is KeyAction.Shift && shifted) palette.pillActiveText else palette.textPrimary)
             gravity = Gravity.CENTER
             maxLines = 1
-            background = roundedBg(baseBg, palette.border, 6f)
+            includeFontPadding = false
+            isClickable = false
+            isFocusable = false
+            background = if (spec.action is KeyAction.Shift && shifted && activeShiftDrawable != null) {
+                activeShiftDrawable
+            } else {
+                baseDrawable
+            }
             typeface = if (spec.isSpecial && spec.action !is KeyAction.Text) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             val rawSize = when {
                 spec.action is KeyAction.Space -> 12f
                 label.length > 2 -> 11.5f
-                spec.isSpecial -> 15.5f
-                else -> 18.5f
+                spec.isSpecial -> 16f
+                else -> 19f
             }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, (rawSize * textScale).coerceIn(10f, 26f))
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 spec.weight
-            ).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            }
+            )
         }
 
-        keyView.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.background = roundedBg(pressedBg, palette.textSecondary, 6f)
-                    feedback()
-                    if (spec.action is KeyAction.Text && settings.keyPreviewEnabled) {
-                        showKeyPreview(v, label, palette)
+        return KeyCell(spec, keyView, baseDrawable, pressedDrawable, activeShiftDrawable)
+    }
+
+    private fun keyContentDescription(action: KeyAction, label: String): String = when (action) {
+        is KeyAction.Shift -> getString(R.string.cd_shift)
+        is KeyAction.Backspace -> getString(R.string.cd_backspace)
+        is KeyAction.Enter -> getString(R.string.cd_enter)
+        is KeyAction.Space -> getString(R.string.cd_space)
+        is KeyAction.SwitchLanguage -> getString(R.string.cd_language_switch)
+        else -> label
+    }
+
+    private fun findKeyAt(x: Float, y: Float): KeyCell? {
+        val rowViews = activeRowViews
+        val keyRows = activeKeyRows
+        if (rowViews.isEmpty() || keyRows.isEmpty()) return null
+
+        // Nearest row vertically (clamped so top/bottom padding never drops a tap)
+        var targetRowIdx = 0
+        var foundRow = false
+        for (i in rowViews.indices) {
+            val rv = rowViews[i]
+            if (y >= rv.top && y <= rv.bottom) {
+                targetRowIdx = i
+                foundRow = true
+                break
+            }
+        }
+        if (!foundRow) {
+            targetRowIdx = if (y < rowViews.first().top) 0 else rowViews.lastIndex
+        }
+
+        val cells = keyRows.getOrNull(targetRowIdx) ?: return null
+        if (cells.isEmpty()) return null
+        val rowLeft = rowViews[targetRowIdx].left.toFloat()
+        val localX = x - rowLeft
+
+        // Exact or nearest horizontal key inside row (zero dead gaps!)
+        for (cell in cells) {
+            if (localX >= cell.view.left && localX <= cell.view.right) {
+                return cell
+            }
+        }
+        return if (localX < cells.first().view.left) cells.first() else cells.last()
+    }
+
+    private fun handleKeysContainerTouch(event: MotionEvent, palette: ImePalette): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val actionIndex = event.actionIndex
+                val pointerId = event.getPointerId(actionIndex)
+
+                // Fast roll-over typing: when a second thumb taps before the first lifts,
+                // commit the earlier held key immediately in exact tap order.
+                if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && activePointers.isNotEmpty()) {
+                    val toRollOver = activePointers.entries.toList()
+                    for ((prevId, prevCell) in toRollOver) {
+                        if (prevId != pointerId && prevId !in committedPointers && prevCell.spec.action !is KeyAction.Backspace) {
+                            committedPointers.add(prevId)
+                            restoreKeyDrawable(prevCell)
+                            handleKeyAction(prevCell.spec.action)
+                        }
                     }
-                    if (spec.action is KeyAction.Backspace) {
-                        performBackspace()
-                        repeatHandler.postDelayed(backspaceRepeat, 380L)
-                    }
-                    true
                 }
-                MotionEvent.ACTION_UP -> {
-                    v.background = roundedBg(baseBg, palette.border, 6f)
-                    dismissKeyPreview()
-                    if (spec.action is KeyAction.Backspace) {
-                        repeatHandler.removeCallbacks(backspaceRepeat)
-                    } else {
-                        handleKeyAction(spec.action)
-                    }
-                    true
+
+                val cell = findKeyAt(event.getX(actionIndex), event.getY(actionIndex)) ?: return true
+                activePointers[pointerId] = cell
+                committedPointers.remove(pointerId)
+                cell.view.background = cell.pressedDrawable
+                if (cell.spec.action is KeyAction.Shift) {
+                    cell.view.setTextColor(palette.textPrimary)
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    v.background = roundedBg(baseBg, palette.border, 6f)
-                    dismissKeyPreview()
+                feedback(cell.view)
+
+                val label = if (cell.spec.action is KeyAction.Enter) enterActionLabel() else cell.spec.label
+                if (cell.spec.action is KeyAction.Text && settings.keyPreviewEnabled) {
+                    showKeyPreview(cell.view, label, palette)
+                }
+                if (cell.spec.action is KeyAction.Backspace) {
+                    backspacePointerId = pointerId
+                    performBackspace()
                     repeatHandler.removeCallbacks(backspaceRepeat)
-                    true
+                    repeatHandler.postDelayed(backspaceRepeat, 320L)
                 }
-                else -> false
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                var latestMovedCell: KeyCell? = null
+                for (i in 0 until event.pointerCount) {
+                    val pointerId = event.getPointerId(i)
+                    val prevCell = activePointers[pointerId] ?: continue
+                    if (pointerId in committedPointers) continue
+                    val nextCell = findKeyAt(event.getX(i), event.getY(i)) ?: continue
+                    if (nextCell !== prevCell) {
+                        restoreKeyDrawable(prevCell)
+                        // Don't accidentally slide into/out of backspace repeat mid-drag
+                        if (prevCell.spec.action is KeyAction.Backspace && pointerId == backspacePointerId) {
+                            repeatHandler.removeCallbacks(backspaceRepeat)
+                            backspacePointerId = null
+                        }
+                        activePointers[pointerId] = nextCell
+                        nextCell.view.background = nextCell.pressedDrawable
+                        if (nextCell.spec.action is KeyAction.Shift) {
+                            nextCell.view.setTextColor(palette.textPrimary)
+                        }
+                        if (nextCell.spec.action is KeyAction.Text && settings.keyPreviewEnabled) {
+                            latestMovedCell = nextCell
+                        } else if (nextCell.spec.action !is KeyAction.Text) {
+                            dismissKeyPreview()
+                        }
+                    }
+                }
+                if (latestMovedCell != null) {
+                    showKeyPreview(latestMovedCell.view, latestMovedCell.spec.label, palette)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val actionIndex = event.actionIndex
+                val pointerId = event.getPointerId(actionIndex)
+                val cell = activePointers.remove(pointerId)
+                val alreadyCommitted = committedPointers.remove(pointerId)
+
+                if (cell != null) {
+                    restoreKeyDrawable(cell)
+                }
+                if (pointerId == backspacePointerId) {
+                    repeatHandler.removeCallbacks(backspaceRepeat)
+                    backspacePointerId = null
+                }
+                if (activePointers.isEmpty()) {
+                    dismissKeyPreview()
+                }
+                if (cell != null && !alreadyCommitted && cell.spec.action !is KeyAction.Backspace) {
+                    handleKeyAction(cell.spec.action)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                clearActivePointers()
+                dismissKeyPreview()
+                return true
             }
         }
+        return false
+    }
 
-        return keyView
+    private fun updateShiftInPlace() {
+        val keyboardLang = if (searchTarget != SearchTarget.NONE) {
+            if (searchTarget == SearchTarget.FONT || searchTarget == SearchTarget.GIF) KeyboardLanguage.ENGLISH
+            else settings.activeLanguage
+        } else {
+            settings.activeLanguage
+        }
+        val rows = KeyboardLayouts.buildRows(
+            language = keyboardLang,
+            mode = mode,
+            shifted = shifted,
+            selectedFontId = if (searchTarget != SearchTarget.NONE) "normal" else settings.selectedFontId
+        )
+        if (rows.size != activeKeyRows.size || rows.indices.any { rows[it].size != activeKeyRows[it].size }) {
+            rebuildKeyboardUi()
+            return
+        }
+        for (r in rows.indices) {
+            val specs = rows[r]
+            val cells = activeKeyRows[r]
+            for (c in specs.indices) {
+                val spec = specs[c]
+                val cell = cells[c]
+                cell.spec = spec
+                val label = if (spec.action is KeyAction.Enter) enterActionLabel() else spec.label
+                if (cell.view.text.toString() != label) {
+                    cell.view.text = label
+                }
+                cell.view.contentDescription = keyContentDescription(spec.action, label)
+                if (spec.action is KeyAction.Shift) {
+                    restoreKeyDrawable(cell)
+                }
+            }
+        }
     }
 
     private fun enterActionLabel(): String {
@@ -984,13 +1255,13 @@ class KurdKeyboardService : InputMethodService() {
                 currentInputConnection?.commitText(styled, 1)
                 if (shifted && settings.activeLanguage == KeyboardLanguage.ENGLISH) {
                     shifted = false
-                    rebuildKeyboardUi()
+                    updateShiftInPlace()
                 }
                 refreshSuggestions()
             }
             KeyAction.Shift -> {
                 shifted = !shifted
-                rebuildKeyboardUi()
+                updateShiftInPlace()
             }
             KeyAction.Backspace -> performBackspace()
             KeyAction.Space -> {
@@ -1114,24 +1385,29 @@ class KurdKeyboardService : InputMethodService() {
     private fun refreshSuggestions() {
         if (!settings.showSuggestions || isPasswordField) {
             suggestions = emptyList()
-            suggestionChipsRow?.let { populateSuggestionChips(it, ImePalette.forTheme(settings.theme)) }
+            suggestionChipsRow?.let { populateSuggestionChips(it, activePalette) }
             return
         }
         suggestionJob?.cancel()
-        val current = extractCurrentWord()
-        val previous = if (current.isEmpty()) extractPreviousWord() else ""
+        val lang = settings.activeLanguage
+        val includeNext = settings.showNextWordSuggestions
         suggestionJob = serviceScope.launch {
-            val result = suggestionEngine.getSuggestions(
-                language = settings.activeLanguage,
-                currentWord = current,
-                previousWord = previous,
-                includeNextWord = settings.showNextWordSuggestions
-            )
+            delay(18L)
+            val current = extractCurrentWord()
+            val previous = if (current.isEmpty()) extractPreviousWord() else ""
+            val result = withContext(Dispatchers.Default) {
+                suggestionEngine.getSuggestions(
+                    language = lang,
+                    currentWord = current,
+                    previousWord = previous,
+                    includeNextWord = includeNext
+                )
+            }
             suggestions = result
             // Update only the suggestion chips — never tear down the active keyboard keys mid-touch!
             val row = suggestionChipsRow
             if (panel == KeyboardPanel.KEYS && row != null) {
-                populateSuggestionChips(row, ImePalette.forTheme(settings.theme))
+                populateSuggestionChips(row, activePalette)
             }
         }
     }
@@ -1158,57 +1434,80 @@ class KurdKeyboardService : InputMethodService() {
     }
 
     private fun showKeyPreview(anchor: View, label: String, palette: ImePalette) {
-        dismissKeyPreview()
-        val view = TextView(this).apply {
-            text = label
-            setTextColor(palette.popupText)
-            textSize = 24f
+        val textView = keyPreviewText ?: TextView(this).apply {
+            textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = roundedBg(palette.popupBg, palette.border, 8f)
-            minWidth = dp(48)
-            minHeight = dp(52)
+            minWidth = dp(46)
+            minHeight = dp(48)
             setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-        val popup = PopupWindow(view, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false).apply {
+        }.also { keyPreviewText = it }
+
+        val popup = keyPreviewPopup ?: PopupWindow(
+            textView,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            false
+        ).apply {
             isTouchable = false
             isFocusable = false
-            elevation = 8f
+            animationStyle = 0
+            elevation = 4f
+        }.also { keyPreviewPopup = it }
+
+        textView.text = label
+        if (keyPreviewBgColor != palette.popupBg) {
+            keyPreviewBgColor = palette.popupBg
+            textView.setTextColor(palette.popupText)
+            textView.background = roundedBg(palette.popupBg, palette.border, 8f)
         }
-        keyPreviewPopup = popup
+
         try {
-            popup.showAsDropDown(anchor, 0, -anchor.height - dp(58))
+            anchor.getLocationInWindow(anchorLocation)
+            textView.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val popupW = textView.measuredWidth.coerceAtLeast(dp(46))
+            val popupH = textView.measuredHeight.coerceAtLeast(dp(48))
+            val x = (anchorLocation[0] + (anchor.width - popupW) / 2).coerceAtLeast(0)
+            val y = (anchorLocation[1] - popupH - dp(6)).coerceAtLeast(0)
+            if (popup.isShowing) {
+                popup.update(x, y, popupW, popupH)
+            } else {
+                popup.width = popupW
+                popup.height = popupH
+                popup.showAtLocation(rootContainer, Gravity.TOP or Gravity.START, x, y)
+            }
         } catch (_: Exception) {
-            keyPreviewPopup = null
+            // Safely ignore transient window detachment
         }
     }
 
     private fun dismissKeyPreview() {
         try {
-            keyPreviewPopup?.dismiss()
+            if (keyPreviewPopup?.isShowing == true) {
+                keyPreviewPopup?.dismiss()
+            }
         } catch (_: Exception) {
         }
-        keyPreviewPopup = null
     }
 
-    private fun feedback() {
+    private fun feedback(view: View? = null) {
         if (settings.soundEnabled) {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            am?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD)
+            audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD)
         }
         if (settings.vibrationEnabled) {
             try {
-                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-                } else {
+                val vib = vibrator
+                val effect = softVibrationEffect
+                if (vib != null && effect != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib.vibrate(effect)
+                } else if (view != null) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                } else if (vib != null) {
                     @Suppress("DEPRECATION")
-                    getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator?.vibrate(VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator?.vibrate(18L)
+                    vib.vibrate(10L)
                 }
             } catch (_: Exception) {
                 // Ignore if device lacks vibrator permission/hardware
