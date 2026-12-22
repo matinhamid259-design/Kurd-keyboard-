@@ -1,0 +1,6 @@
+{
+  "name": "KURD Keyboard",
+  "description": "Native Android keyboard with Kurdish Sorani, English, and Arabic layouts, pure Black & White themes, Unicode font toolbar, emoji search, offline stickers, GIF integration, clipboard history, voice typing, and local word suggestions without auto-correct.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

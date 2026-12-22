@@ -1,0 +1,163 @@
+name: Build and Release KURD Keyboard APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Optional version label (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Test KURD Keyboard
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure debug keystore exists for CI debug APK
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Ensure .env exists for Secrets Gradle Plugin
+        run: |
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+
+      - name: Make Gradle wrapper executable
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+          fi
+
+      - name: Determine release version name
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.version_tag }}" ]]; then
+            VER="${{ github.event.inputs.version_tag }}"
+          else
+            VER="v1.0.0"
+          fi
+          echo "name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "apk_file=KURD-Keyboard-${VER}.apk" >> "$GITHUB_OUTPUT"
+          echo "Version resolved to: ${VER}"
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Check if release signing credentials are configured
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release keystore decoded — building signed release APK."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not set — building installable debug APK."
+          fi
+
+      - name: Build signed release APK (when secrets configured)
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Build debug APK (always built for testing / fallback)
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify APK exists and prepare release APK filename
+        id: apk
+        run: |
+          OUT_DIR="${GITHUB_WORKSPACE}/release-apk"
+          mkdir -p "$OUT_DIR"
+          TARGET="${OUT_DIR}/${{ steps.version.outputs.apk_file }}"
+
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "$TARGET"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          elif [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "$TARGET"
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          else
+            echo "ERROR: No built APK found!" >&2
+            exit 1
+          fi
+
+          ls -lh "$TARGET"
+          test -s "$TARGET"
+          echo "path=$TARGET" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.apk_file }}
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+
+      - name: Publish GitHub Release with APK attached directly
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: KURD Keyboard ${{ github.ref_name }}
+          body: |
+            Installable Android APK for **KURD Keyboard** (${{ steps.apk.outputs.variant }} build).
+
+            - Native Android Input Method Service (IME)
+            - Kurdish Sorani (کوردی سۆرانی), English, and Arabic (العربية)
+            - Pure Black & White themes
+            - Searchable Unicode font toolbar above the keys
+            - Emoji search, text emoticons, offline stickers, configurable GIFs, clipboard history, voice typing
+            - Local word suggestions with **Auto-correct OFF by default**
+
+            Download `${{ steps.version.outputs.apk_file }}` directly below and install on Android 8.0+.
+          files: ${{ steps.apk.outputs.path }}
+          draft: false
+          prerelease: false

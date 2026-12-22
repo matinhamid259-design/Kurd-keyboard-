@@ -1,0 +1,67 @@
+<resources>
+    <string name="app_name">KURD Keyboard</string>
+    <string name="ime_name">KURD Keyboard</string>
+    <string name="ime_subtype_sorani">Kurdish (Sorani)</string>
+    <string name="ime_subtype_english">English (US)</string>
+    <string name="ime_subtype_arabic">Arabic</string>
+    <string name="ime_settings_label">KURD Keyboard Settings</string>
+
+    <!-- Setup & Navigation -->
+    <string name="nav_setup">Setup</string>
+    <string name="nav_preview">Try &amp; Fonts</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_privacy">Privacy</string>
+
+    <!-- Setup Screen -->
+    <string name="setup_hero_title">KURD Keyboard</string>
+    <string name="setup_hero_subtitle">Sorani · English · Arabic</string>
+    <string name="setup_status_active">Active default keyboard</string>
+    <string name="setup_status_enabled">Enabled — tap Select Keyboard</string>
+    <string name="setup_status_disabled">Not yet enabled in system settings</string>
+    <string name="setup_step_1_title">Enable Keyboard</string>
+    <string name="setup_step_1_desc">Open Android Language &amp; Input settings and switch on KURD Keyboard.</string>
+    <string name="setup_step_2_title">Select Keyboard</string>
+    <string name="setup_step_2_desc">Choose KURD Keyboard as your active input method.</string>
+    <string name="setup_step_3_title">Test Typing</string>
+    <string name="setup_step_3_desc">Tap below to open your real KURD Keyboard right here.</string>
+    <string name="setup_test_placeholder">Type here in کوردی سۆرانی, English, or العربية…</string>
+    <string name="action_enable_keyboard">Enable Keyboard</string>
+    <string name="action_select_keyboard">Select Keyboard</string>
+    <string name="action_enabled_done">Enabled</string>
+    <string name="action_selected_done">Selected</string>
+
+    <!-- Themes -->
+    <string name="theme_black">Black</string>
+    <string name="theme_white">White</string>
+
+    <!-- Settings -->
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_languages">Languages</string>
+    <string name="settings_section_typing">Typing &amp; Suggestions</string>
+    <string name="settings_section_toolbar">Font Toolbar</string>
+    <string name="settings_section_feedback">Sound &amp; Haptics</string>
+    <string name="settings_section_size">Layout Dimensions</string>
+    <string name="settings_section_gif">GIF Provider</string>
+    <string name="settings_section_clipboard">Clipboard History</string>
+    <string name="settings_section_about">About</string>
+
+    <string name="gif_disclosure">GIF search is disabled until you configure a Tenor or GIPHY API key. When configured, only your GIF search query is sent directly to your selected provider — never your regular typing.</string>
+    <string name="font_limitation_note">Android keyboards cannot force other apps to change their installed system fonts. Unicode font styles convert supported Latin letters and digits cleanly, while Kurdish Sorani and Arabic letters preserve their natural spelling and readability wherever Unicode has no styled equivalent.</string>
+    <string name="voice_permission_explanation">KURD Keyboard requests the Microphone permission only when you tap the mic button for speech-to-text dictation. Audio is sent to your device\'s selected Android Speech Recognition service — never stored by KURD Keyboard.</string>
+
+    <!-- Keyboard Accessibility -->
+    <string name="cd_shift">Shift</string>
+    <string name="cd_backspace">Backspace</string>
+    <string name="cd_enter">Enter</string>
+    <string name="cd_space">Space</string>
+    <string name="cd_language_switch">Switch language</string>
+    <string name="cd_emoji">Emoji panel</string>
+    <string name="cd_gif">GIF panel</string>
+    <string name="cd_sticker">Sticker panel</string>
+    <string name="cd_emoticon">Text emoticons</string>
+    <string name="cd_clipboard">Clipboard history</string>
+    <string name="cd_mic">Voice typing</string>
+    <string name="cd_settings">Keyboard settings</string>
+    <string name="cd_close_panel">Back to keyboard</string>
+    <string name="cd_search_fonts">Search fonts</string>
+</resources>

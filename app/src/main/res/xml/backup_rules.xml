@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude clipboard and local dictionary preferences from cloud backup for privacy -->
+    <exclude domain="database" path="kurd_keyboard.db" />
+    <exclude domain="sharedpref" path="kurd_keyboard_prefs.xml" />
+</full-backup-content>
