@@ -14,11 +14,11 @@ Native Android Input Method Service (IME) built with **Kotlin**, **Android IME**
 - **Privacy First** — No ads, no subscriptions, no AI, and no hidden cloud sync.
 
 ## Publishing an Installable APK via GitHub Releases
-The workflow at `.github/workflows/android-release.yml` builds, tests, verifies, and attaches the raw installable APK (e.g., `KURD-Keyboard-v1.0.0.apk`) directly to a GitHub Release whenever you push a version tag:
+The workflow at `.github/workflows/android-release.yml` builds, tests, verifies, and attaches the raw installable APK (Android 9.0+, e.g., `KURD-Keyboard-v1.0.2.apk`) directly to a GitHub Release on every push to `main`/`master` or when you push a version tag:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 You can also trigger a manual build from the **Actions** tab → **Build and Release KURD Keyboard APK** → **Run workflow**.

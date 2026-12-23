@@ -315,15 +315,11 @@ class KurdKeyboardService : InputMethodService() {
     private fun createSoftVibrationEffect(vib: Vibrator?): VibrationEffect? {
         if (vib == null || !vib.hasVibrator()) return null
         return try {
-            when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
-                }
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
-                    val amp = if (vib.hasAmplitudeControl()) 100 else VibrationEffect.DEFAULT_AMPLITUDE
-                    VibrationEffect.createOneShot(10L, amp)
-                }
-                else -> null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            } else {
+                val amp = if (vib.hasAmplitudeControl()) 100 else VibrationEffect.DEFAULT_AMPLITUDE
+                VibrationEffect.createOneShot(10L, amp)
             }
         } catch (_: Exception) {
             null
@@ -1462,6 +1458,7 @@ class KurdKeyboardService : InputMethodService() {
             textView.background = roundedBg(palette.popupBg, palette.border, 8f)
         }
 
+        if (rootContainer.windowToken == null || !anchor.isAttachedToWindow) return
         try {
             anchor.getLocationInWindow(anchorLocation)
             textView.measure(
@@ -1501,13 +1498,10 @@ class KurdKeyboardService : InputMethodService() {
             try {
                 val vib = vibrator
                 val effect = softVibrationEffect
-                if (vib != null && effect != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (vib != null && effect != null) {
                     vib.vibrate(effect)
                 } else if (view != null) {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                } else if (vib != null) {
-                    @Suppress("DEPRECATION")
-                    vib.vibrate(10L)
                 }
             } catch (_: Exception) {
                 // Ignore if device lacks vibrator permission/hardware
