@@ -69,12 +69,19 @@ fun LiveKeyboardPreview(
     var panel by remember { mutableStateOf(PreviewPanel.KEYS) }
     var shifted by remember { mutableStateOf(false) }
 
-    val rows = remember(settings.activeLanguage, mode, shifted, settings.selectedFontId) {
+    val rows = remember(
+        settings.activeLanguage,
+        mode,
+        shifted,
+        settings.selectedFontId,
+        settings.showNumberRow
+    ) {
         KeyboardLayouts.buildRows(
             language = settings.activeLanguage,
             mode = mode,
             shifted = shifted,
-            selectedFontId = settings.selectedFontId
+            selectedFontId = settings.selectedFontId,
+            showNumberRow = settings.showNumberRow
         )
     }
 

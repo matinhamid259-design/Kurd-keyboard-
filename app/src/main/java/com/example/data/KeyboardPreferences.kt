@@ -43,6 +43,7 @@ class KeyboardPreferences private constructor(context: Context) {
             enabledLanguages = enabledLangs,
             selectedFontId = prefs.getString(KEY_SELECTED_FONT, "normal") ?: "normal",
             showFontToolbar = prefs.getBoolean(KEY_SHOW_FONT_TOOLBAR, true),
+            showNumberRow = prefs.getBoolean(KEY_SHOW_NUMBER_ROW, true),
             showSuggestions = prefs.getBoolean(KEY_SHOW_SUGGESTIONS, true),
             showNextWordSuggestions = prefs.getBoolean(KEY_SHOW_NEXT_WORD, true),
             autoCorrectEnabled = prefs.getBoolean(KEY_AUTO_CORRECT, false),
@@ -95,6 +96,10 @@ class KeyboardPreferences private constructor(context: Context) {
 
     fun setShowFontToolbar(show: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_FONT_TOOLBAR, show).apply()
+    }
+
+    fun setShowNumberRow(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_NUMBER_ROW, show).apply()
     }
 
     fun setShowSuggestions(show: Boolean) {
@@ -207,6 +212,7 @@ class KeyboardPreferences private constructor(context: Context) {
         private const val KEY_ENABLED_LANGUAGES = "enabled_languages"
         private const val KEY_SELECTED_FONT = "selected_font"
         private const val KEY_SHOW_FONT_TOOLBAR = "show_font_toolbar"
+        private const val KEY_SHOW_NUMBER_ROW = "show_number_row"
         private const val KEY_SHOW_SUGGESTIONS = "show_suggestions"
         private const val KEY_SHOW_NEXT_WORD = "show_next_word"
         private const val KEY_AUTO_CORRECT = "auto_correct"

@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Release version tag (e.g. v1.0.2)'
+        description: 'Release version tag (e.g. v1.0.3)'
         required: false
-        default: 'v1.0.2'
+        default: 'v1.0.3'
 
 permissions:
   contents: write
@@ -115,7 +115,7 @@ jobs:
           elif [[ -n "${{ github.event.inputs.version_tag }}" ]]; then
             VER="${{ github.event.inputs.version_tag }}"
           else
-            VER="v1.0.2"
+            VER="v1.0.3"
           fi
           if [[ "$VER" != v* ]]; then
             VER="v${VER}"
@@ -225,6 +225,7 @@ jobs:
             - Searchable Unicode font toolbar above the keys
             - 300+ Emoji search, text emoticons (`:-)`), offline stickers, configurable GIFs, clipboard history, voice typing
             - Android 9.0+ (API 28+) support and APK signature verification
+            - Option to show/hide the top number row in **Settings** (`123` key always stays accessible)
             - Faster, softer multi-touch typing with zero dead gaps between keys and roll-over support
             - Local word suggestions with **Auto-correct OFF by default**
 

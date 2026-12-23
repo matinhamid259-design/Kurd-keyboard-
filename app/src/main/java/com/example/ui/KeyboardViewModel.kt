@@ -50,6 +50,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
 
     fun setSelectedFontId(fontId: String) = prefs.setSelectedFontId(fontId)
     fun setShowFontToolbar(show: Boolean) = prefs.setShowFontToolbar(show)
+    fun setShowNumberRow(show: Boolean) = prefs.setShowNumberRow(show)
     fun setShowSuggestions(show: Boolean) = prefs.setShowSuggestions(show)
     fun setShowNextWordSuggestions(show: Boolean) = prefs.setShowNextWordSuggestions(show)
     fun setAutoCorrectEnabled(enabled: Boolean) = prefs.setAutoCorrectEnabled(enabled)

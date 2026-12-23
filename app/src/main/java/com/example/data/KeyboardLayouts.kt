@@ -31,40 +31,50 @@ object KeyboardLayouts {
         language: KeyboardLanguage,
         mode: KeyboardMode,
         shifted: Boolean,
-        selectedFontId: String = "normal"
+        selectedFontId: String = "normal",
+        showNumberRow: Boolean = true
     ): List<List<KeySpec>> {
         return when (mode) {
             KeyboardMode.ALPHA -> when (language) {
                 KeyboardLanguage.SORANI -> soraniRows(shifted)
                 KeyboardLanguage.ARABIC -> arabicRows(shifted)
-                KeyboardLanguage.ENGLISH -> englishRows(shifted, selectedFontId)
+                KeyboardLanguage.ENGLISH -> englishRows(shifted, selectedFontId, showNumberRow)
             }
             KeyboardMode.NUMBERS -> numberRows(language)
             KeyboardMode.SYMBOLS -> symbolRows(language)
         }
     }
 
-    private fun englishRows(shifted: Boolean, fontId: String): List<List<KeySpec>> {
+    private fun englishRows(
+        shifted: Boolean,
+        fontId: String,
+        showNumberRow: Boolean
+    ): List<List<KeySpec>> {
         fun key(ch: String): KeySpec {
             val c = if (shifted) ch.uppercase() else ch.lowercase()
             val display = if (fontId == "normal") c else FontTransformer.transform(c, fontId)
             return KeySpec(KeyAction.Text(c, display), display, weight = 1f)
         }
-        return listOf(
-            // Always-visible dedicated number row on English alpha for zero long-press
-            listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map { d ->
-                val display = if (fontId == "normal") d else FontTransformer.transform(d, fontId)
-                KeySpec(KeyAction.Text(d, display), display, weight = 1f)
-            },
-            listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").map(::key),
-            listOf("a", "s", "d", "f", "g", "h", "j", "k", "l").map(::key),
-            buildList {
-                add(KeySpec(KeyAction.Shift, if (shifted) "⬆" else "⇧", weight = 1.4f, isSpecial = true))
-                listOf("z", "x", "c", "v", "b", "n", "m").forEach { add(key(it)) }
-                add(KeySpec(KeyAction.Backspace, "⌫", weight = 1.4f, isSpecial = true))
-            },
-            bottomRow(KeyboardLanguage.ENGLISH, KeyboardMode.ALPHA)
-        )
+        return buildList {
+            if (showNumberRow) {
+                add(
+                    listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map { d ->
+                        val display = if (fontId == "normal") d else FontTransformer.transform(d, fontId)
+                        KeySpec(KeyAction.Text(d, display), display, weight = 1f)
+                    }
+                )
+            }
+            add(listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").map(::key))
+            add(listOf("a", "s", "d", "f", "g", "h", "j", "k", "l").map(::key))
+            add(
+                buildList {
+                    add(KeySpec(KeyAction.Shift, if (shifted) "⬆" else "⇧", weight = 1.4f, isSpecial = true))
+                    listOf("z", "x", "c", "v", "b", "n", "m").forEach { add(key(it)) }
+                    add(KeySpec(KeyAction.Backspace, "⌫", weight = 1.4f, isSpecial = true))
+                }
+            )
+            add(bottomRow(KeyboardLanguage.ENGLISH, KeyboardMode.ALPHA))
+        }
     }
 
     /**

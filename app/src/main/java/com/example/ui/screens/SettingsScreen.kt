@@ -144,6 +144,14 @@ fun SettingsScreen(
                     testTag = "toggle_font_toolbar",
                     onCheckedChange = viewModel::setShowFontToolbar
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                SwitchRow(
+                    title = "Show number row on top",
+                    subtitle = "Hide for extra typing space (digits stay available via the 123 key).",
+                    checked = settings.showNumberRow,
+                    testTag = "toggle_number_row",
+                    onCheckedChange = viewModel::setShowNumberRow
+                )
             }
 
             // Typing & Suggestions (Auto-correct OFF by default)

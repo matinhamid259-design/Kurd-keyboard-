@@ -61,6 +61,7 @@ data class KeyboardSettings(
     ),
     val selectedFontId: String = "normal",
     val showFontToolbar: Boolean = true,
+    val showNumberRow: Boolean = true,
     val showSuggestions: Boolean = true,
     val showNextWordSuggestions: Boolean = true,
     val autoCorrectEnabled: Boolean = false, // OFF by default — never auto-replace typed words

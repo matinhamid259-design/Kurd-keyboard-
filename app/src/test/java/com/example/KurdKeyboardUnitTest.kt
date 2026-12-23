@@ -26,7 +26,31 @@ class KurdKeyboardUnitTest {
         assertTrue("Word suggestions must be ON by default", defaults.showSuggestions)
         assertTrue("Next-word suggestions must be ON by default", defaults.showNextWordSuggestions)
         assertTrue("Font toolbar must be visible by default", defaults.showFontToolbar)
+        assertTrue("Top number row must be visible by default", defaults.showNumberRow)
         assertEquals(2, KeyboardTheme.entries.size)
+    }
+
+    @Test
+    fun keyboardLayouts_canHideTopNumberRow() {
+        val withNumbers = KeyboardLayouts.buildRows(
+            language = KeyboardLanguage.ENGLISH,
+            mode = KeyboardMode.ALPHA,
+            shifted = false,
+            showNumberRow = true
+        )
+        assertEquals(5, withNumbers.size)
+        assertTrue(withNumbers.first().map { it.label }.containsAll(listOf("1", "5", "0")))
+
+        val withoutNumbers = KeyboardLayouts.buildRows(
+            language = KeyboardLanguage.ENGLISH,
+            mode = KeyboardMode.ALPHA,
+            shifted = false,
+            showNumberRow = false
+        )
+        assertEquals(4, withoutNumbers.size)
+        val hiddenLabels = withoutNumbers.flatten().map { it.label }.toSet()
+        assertFalse("Top digit row should be hidden", "5" in hiddenLabels)
+        assertTrue("Dedicated 123 button must remain accessible", "123" in hiddenLabels)
     }
 
     @Test

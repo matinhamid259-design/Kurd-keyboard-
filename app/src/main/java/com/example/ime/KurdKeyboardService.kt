@@ -643,7 +643,8 @@ class KurdKeyboardService : InputMethodService() {
                 language = keyboardLang,
                 mode = mode,
                 shifted = shifted,
-                selectedFontId = if (searchTarget != SearchTarget.NONE) "normal" else settings.selectedFontId
+                selectedFontId = if (searchTarget != SearchTarget.NONE) "normal" else settings.selectedFontId,
+                showNumberRow = settings.showNumberRow
             )
             rootContainer.addView(buildKeysContainer(rows, palette, compact = searchTarget != SearchTarget.NONE && panel != KeyboardPanel.KEYS))
         }
@@ -1199,7 +1200,8 @@ class KurdKeyboardService : InputMethodService() {
             language = keyboardLang,
             mode = mode,
             shifted = shifted,
-            selectedFontId = if (searchTarget != SearchTarget.NONE) "normal" else settings.selectedFontId
+            selectedFontId = if (searchTarget != SearchTarget.NONE) "normal" else settings.selectedFontId,
+            showNumberRow = settings.showNumberRow
         )
         if (rows.size != activeKeyRows.size || rows.indices.any { rows[it].size != activeKeyRows[it].size }) {
             rebuildKeyboardUi()
